@@ -1,0 +1,129 @@
+x-airflow-build: &airflow_build
+  context: services/airflow
+  dockerfile: Dockerfile
+
+x-airflow-environment: &airflow_environment
+  AIRFLOW__CORE__EXECUTOR: LocalExecutor
+  AIRFLOW__CORE__LOAD_DEFAULT_CONNECTIONS: False
+  AIRFLOW__CORE__LOAD_EXAMPLES: False
+  AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: False # Comment this if you want to pause your dags after creation by default
+  AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres:5432/airflow
+  AIRFLOW__CORE__STORE_DAG_CODE: True
+  AIRFLOW__CORE__STORE_SERIALIZED_DAGS: True
+  AIRFLOW__WEBSERVER__EXPOSE_CONFIG: True
+  AIRFLOW__WEBSERVER__RBAC: False
+  DATA_RAW_DIR: /data/raw
+  DATA_PROC_DIR: /data/processed
+  MODEL_DIR: /models
+  MLFLOW_TRACKING_URI: http://mlflow:5000
+  API_URL: http://api:8000
+  PROJECT_ROOT: /app
+
+services:
+  api:
+    build:
+      context: code/deployment/api
+      dockerfile: Dockerfile
+    environment:
+      MODEL_PATH: /app/models/california_housing_model.pkl
+      SCALER_PATH: /app/models/scaler.pkl
+      API_HOST: 0.0.0.0
+      API_PORT: "8000"
+    volumes:
+      - ./models:/app/models
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8000/health" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build:
+      context: code/deployment/app
+      dockerfile: Dockerfile
+    environment:
+      API_URL: http://api:8000/predict
+    ports:
+      - "8501:8501"
+    depends_on:
+      - api
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8501" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Airflow services
+  postgres:
+    image: postgres:12-alpine
+    restart: always
+    environment:
+      - POSTGRES_USER=airflow
+      - POSTGRES_PASSWORD=airflow
+      - POSTGRES_DB=airflow
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U airflow" ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+
+  airflow-init:
+    build: *airflow_build
+    depends_on:
+      - postgres
+    environment: *airflow_environment
+    entrypoint: /bin/bash
+    command: -c 'airflow db upgrade && airflow users create --username airflow --password airflow --firstname air --lastname flow --role Admin --email airflow@example.com'
+
+  airflow-webserver:
+    build: *airflow_build
+    restart: always
+    depends_on:
+      - postgres
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./services/airflow/dags:/opt/airflow/dags
+      - ./services/airflow/logs:/opt/airflow/logs
+      - ./data:/data
+      - ./models:/models
+      - ./code/datasets:/app/code/datasets
+      - ./code/models:/app/code/models
+    environment: *airflow_environment
+    command: webserver
+
+  airflow-scheduler:
+    build: *airflow_build
+    restart: always
+    user: root
+    depends_on:
+      - postgres
+      - airflow-webserver
+      - mlflow
+      - app
+    volumes:
+      - ./services/airflow/dags:/opt/airflow/dags
+      - ./services/airflow/logs:/opt/airflow/logs
+      - ./data:/data
+      - ./models:/models
+      - ./code/datasets:/app/code/datasets
+      - ./code/models:/app/code/models
+    environment: *airflow_environment
+    command: scheduler
+
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:latest
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_TRACKING_HOST: 0.0.0.0
+    ports:
+      - "5000:5000"
+    volumes:
+      - mlruns:/mlruns
+    command: mlflow server --host 0.0.0.0 --port 5000 --backend-store-uri sqlite:///mlruns/mlruns.db --default-artifact-root /mlruns
+
+volumes:
+  pg_data:
+  mlruns:
