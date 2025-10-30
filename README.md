@@ -76,8 +76,8 @@ Follow these steps to set up and run the automated ML pipeline.
 ### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/examplefirstaccount/As1PMDL.git
-cd As1PMDL
+git clone https://github.com/examplefirstaccount/california-housing-mlops.git
+cd california-housing-mlops
 ```
 
 ### 2. Initialize Airflow Database
